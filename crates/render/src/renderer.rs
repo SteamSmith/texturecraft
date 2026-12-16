@@ -254,6 +254,8 @@ pub struct Shade {
     /// Move the surface by the height channel (3D view): a dense copy of the mesh, displaced in
     /// the vertex shader at the height-to-normal strength.
     pub displacement: bool,
+    /// Displacement subdivision count (None: automatic, see [`crate::level_for_request`]).
+    pub subdivision: Option<u32>,
     /// Bake mode's high poly, cage and UV seams over the 3D view
     pub bake: Option<BakeVisualization>,
 }
@@ -297,6 +299,7 @@ impl Shade {
             dielectric_f0_scale: d.dielectric_f0_scale(),
             dof: d.dof.enabled.then_some([d.dof.focus_distance, d.dof.aperture]),
             displacement: d.displacement,
+            subdivision: d.subdivision,
             solo_lit: !d.solo_unlit,
             ..Shade::default()
         }
@@ -359,6 +362,7 @@ impl Default for Shade {
             sss_blur: None,
             refraction: false,
             displacement: false,
+            subdivision: None,
             bake: None,
         }
     }
@@ -644,11 +648,12 @@ struct MeshGpu {
     id: u64,
     geo: Geometry,
     uv_vertices: Option<wgpu::Buffer>,
-    /// The vertices and indices of a mesh coarse enough to subdivide for displacement, until
-    /// its dense copy is built.
+    /// The vertices and indices of a mesh coarse enough to subdivide for displacement.
     coarse: Option<(Vec<Vertex>, Vec<u32>)>,
-    /// The subdivided copy displacement draws (built on first use; None: the mesh is dense).
+    /// The subdivided copy displacement draws (None: the mesh is drawn as it is).
     dense: Option<Geometry>,
+    /// The level `dense` was built at (None: not built yet for this mesh).
+    dense_level: Option<u32>,
     /// World length per UV unit (displacement scale).
     world_per_uv: f32,
     /// Unique UV edges as a line list, per material: (first index, count, material).
@@ -1718,10 +1723,10 @@ impl Renderer {
         let (center, radius) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(1e-3));
         let triangles = mesh.indices.len() / 3;
         let world_per_uv = subdivide::world_per_uv(&vertices, &mesh.indices).unwrap_or(radius);
-        let coarse = (subdivide::level_for(triangles) > 0).then(|| (vertices, mesh.indices.clone()));
+        let coarse = (triangles <= subdivide::MAX_REQUESTED_TRIANGLES).then(|| (vertices, mesh.indices.clone()));
         let geo = Geometry { vb, ib, draws, triangles };
         let uv_vertices = uv.filter(|v| v.len() == mesh.positions.len()).map(|v| upload("tc_uv_vertices", bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX));
-        self.mesh = Some(MeshGpu { id, geo, uv_vertices, coarse, dense: None, world_per_uv, lines, line_draws, center, radius });
+        self.mesh = Some(MeshGpu { id, geo, uv_vertices, coarse, dense: None, dense_level: None, world_per_uv, lines, line_draws, center, radius });
         self.content_rev += 1;
     }
 
@@ -1801,11 +1806,21 @@ impl Renderer {
         self.content_rev += 1;
     }
 
-    /// Build the mesh's dense copy for displacement (once per mesh).
-    fn ensure_dense(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    /// Build the mesh's dense copy for displacement at the level `subdivision` asks for (again
+    /// when the level changes).
+    fn ensure_dense(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, subdivision: Option<u32>) {
         let Some(m) = self.mesh.as_mut() else { return };
-        let Some((verts, indices)) = m.coarse.take() else { return };
-        let (v, i, draws) = subdivide::subdivide(&verts, &indices, &m.geo.draws, subdivide::level_for(m.geo.triangles));
+        let (level, _) = subdivide::level_for_request(m.geo.triangles, subdivision);
+        if m.dense_level == Some(level) {
+            return;
+        }
+
+        m.dense_level = Some(level);
+        let Some((verts, indices)) = m.coarse.as_ref().filter(|_| level > 0) else {
+            m.dense = None;
+            return;
+        };
+        let (v, i, draws) = subdivide::subdivide(verts, indices, &m.geo.draws, level);
         let vb = upload_buffer(device, queue, "tc_dense_vb", bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX);
         let ib = upload_buffer(device, queue, "tc_dense_ib", bytemuck::cast_slice(&i), wgpu::BufferUsages::INDEX);
         m.dense = Some(Geometry { vb, ib, draws, triangles: i.len() / 3 });
@@ -3975,7 +3990,7 @@ impl Renderer {
         let light = Vec3::new(cos * lx + sin * lz, ly, cos * lz - sin * lx);
         let displace = s.displacement && frame.kind == ViewKind::Scene;
         if displace {
-            self.ensure_dense(device, queue);
+            self.ensure_dense(device, queue, s.subdivision);
         }
         let disp = match self.mesh.as_ref().filter(|_| displace) {
             // A unit height across 1/16 of UV space tilts 45°; use the mip nearest vertex spacing

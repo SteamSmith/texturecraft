@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Display settings",
             [],
             None,
-            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, parallax?, displacement? (the viewport moves the surface by the height channel), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
+            "{environment?: <built-in>|resource:<image resource>, exposure?, blur?, rotation?, opacity?, toneMapping?: linear|aces, fov?, shadows?, shadowMode? (intensive|average|lightweight: the shadow map resolution), shadowOpacity? (0..1: how dark the shadows are), alignment? (world|camera: what the environment turns with), soloUnlit? (single-channel views flat; off: lit), aoIntensity?, bloom?, vignette?, sharpen?, grain?, postEffects?, taa?, specGloss?, parallax?, displacement? (the viewport moves the surface by the height channel), subdivision? (0..6: how many times displacement splits every triangle in four, cut back at about two million triangles; null or \"auto\": the finest split within about half a million), scatterColor?: [r,g,b] linear or \"#rrggbb\" sRGB, scatterRadius? (0..1 of the mesh radius), ior? (1..3, transmission), iorSpecular? (use IOR for dielectric reflectance at normal incidence in Metallic Roughness), dof?: {enabled?, focusDistance? (view depth, world units; 0 = the orbit target), aperture? (lens radius, 0..1 of the mesh radius)}, projectionGizmos? (the selected fill's projection gizmos show in the 3D view)}",
             always,
             display
         ),
@@ -319,6 +319,15 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let scatter_color = color_param("display.set", p, "scatterColor")?;
+    let subdivision = match p.get("subdivision") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(word)) if word == "auto" => Some(None),
+        Some(count) => match count.as_u64().filter(|n| *n <= u64::from(texturecraft_core::MAX_SUBDIVISION)) {
+            Some(n) => Some(Some(n as u32)),
+            None => return Err(bad("display.set", format!("`subdivision` is 0 to {} or \"auto\"", texturecraft_core::MAX_SUBDIVISION))),
+        },
+    };
     let (environment_before, rotation_before_degrees) = (s.doc.project.display.environment.clone(), s.doc.project.display.env_rotation);
     let settings = &mut s.doc.project.display;
     let (ior_before, ior_specular_before, spec_gloss_before) = (settings.ior, settings.ior_specular, settings.spec_gloss);
@@ -353,6 +362,9 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(on) = boolp(p, "shadows") {
         settings.shadows = on;
+    }
+    if let Some(count) = subdivision {
+        settings.subdivision = count;
     }
     if let Some(mode) = shadow_mode {
         settings.shadow_mode = mode;
@@ -694,6 +706,24 @@ mod tests {
         execute(&mut s, "file.removeUnused", &Value::Null).unwrap();
 
         assert!(s.doc.resources.contains_key(&name), "the environment's image counts as used");
+    }
+
+    #[test]
+    fn subdivision_is_automatic_until_a_count_is_set_and_refuses_a_bad_one() {
+        let mut s = sphere_session();
+        assert_eq!(s.doc.project.display.subdivision, None);
+        execute(&mut s, "display.set", &json!({"subdivision": 3})).unwrap();
+        assert_eq!(s.doc.project.display.subdivision, Some(3));
+        execute(&mut s, "display.set", &json!({"exposure": 0.5})).unwrap();
+        assert_eq!(s.doc.project.display.subdivision, Some(3), "other settings leave it");
+        for bad in [json!(7), json!(-1), json!(1.5), json!("fine")] {
+            assert!(execute(&mut s, "display.set", &json!({"subdivision": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(s.doc.project.display.subdivision, Some(3), "a refused value changes nothing");
+        execute(&mut s, "display.set", &json!({"subdivision": "auto"})).unwrap();
+        assert_eq!(s.doc.project.display.subdivision, None);
+        let saved = serde_json::to_value(&s.doc.project.display).unwrap();
+        assert!(saved.get("subdivision").is_none(), "an automatic project saves as it did before");
     }
 
     #[test]

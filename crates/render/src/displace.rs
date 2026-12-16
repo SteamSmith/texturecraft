@@ -15,7 +15,7 @@ use crate::trace::TraceSet;
 /// The geometry the path tracers trace for `display`: displaced when the display displaces and a
 /// set has height to displace by, else `mesh` and `bvh` as they are.
 pub fn trace_geometry(mesh: &Arc<Mesh>, bvh: &Arc<Bvh>, sets: &[TraceSet], display: &DisplaySettings) -> (Arc<Mesh>, Arc<Bvh>) {
-    match display.displacement.then(|| displaced(mesh, sets)).flatten() {
+    match display.displacement.then(|| displaced(mesh, sets, display.subdivision)).flatten() {
         Some(m) => {
             let bvh = Arc::new(Bvh::new(&m));
             (Arc::new(m), bvh)
@@ -26,7 +26,7 @@ pub fn trace_geometry(mesh: &Arc<Mesh>, bvh: &Arc<Bvh>, sets: &[TraceSet], displ
 
 /// `mesh` subdivided like the viewport's dense copy and displaced by the height of the set over
 /// each material (None when no set has height and a height strength).
-pub fn displaced(mesh: &Mesh, sets: &[TraceSet]) -> Option<Mesh> {
+pub fn displaced(mesh: &Mesh, sets: &[TraceSet], subdivision: Option<u32>) -> Option<Mesh> {
     if !sets.iter().any(|s| s.height_strength != 0.0 && s.composite.channels.contains_key(&Channel::Height)) {
         return None;
     }
@@ -39,7 +39,7 @@ pub fn displaced(mesh: &Mesh, sets: &[TraceSet]) -> Option<Mesh> {
     };
     let (lo, hi) = mesh.bounds();
     let world_per_uv = subdivide::world_per_uv(&verts, &mesh.indices).unwrap_or(((hi - lo).length() * 0.5).max(1e-3));
-    let (dense, indices, dense_draws) = subdivide::subdivide(&verts, &mesh.indices, &draws, subdivide::level_for(mesh.triangle_count()));
+    let (dense, indices, dense_draws) = subdivide::subdivide(&verts, &mesh.indices, &draws, subdivide::level_for_request(mesh.triangle_count(), subdivision).0);
     // UV distance between neighbouring vertices: the viewport samples the mip that matches it.
     let spacing = 1.0 / ((indices.len() / 3).max(1) as f32 * 0.5).sqrt();
     let heights: Vec<Option<Heights>> = sets.iter().map(|s| Heights::new(s, spacing)).collect();
@@ -177,9 +177,9 @@ mod tests {
     #[test]
     fn uniform_height_lifts_the_dense_plane_along_its_normal() {
         let plane = primitives::plane(2.0, 1);
-        assert!(displaced(&plane, &[set(0.5, 0.0)]).is_none(), "no strength, nothing to displace");
-        assert!(displaced(&plane, &[]).is_none());
-        let m = displaced(&plane, &[set(0.5, 2.0)]).unwrap();
+        assert!(displaced(&plane, &[set(0.5, 0.0)], None).is_none(), "no strength, nothing to displace");
+        assert!(displaced(&plane, &[], None).is_none());
+        let m = displaced(&plane, &[set(0.5, 2.0)], None).unwrap();
         assert!(m.triangle_count() > plane.triangle_count());
         assert_eq!((m.positions.len(), m.uvs.len(), m.normals.len()), (m.tangents.len(), m.positions.len(), m.positions.len()));
         // world per UV is 2 (a 2 × 2 plane over the UV square): 0.5 × 2 × 2 / 16.
@@ -191,5 +191,15 @@ mod tests {
         assert!(Arc::ptr_eq(&trace_geometry(&mesh, &bvh, &[set(0.5, 2.0)], &off).0, &mesh), "off unless the display displaces");
         let on = DisplaySettings { displacement: true, ..DisplaySettings::default() };
         assert!(!Arc::ptr_eq(&trace_geometry(&mesh, &bvh, &[set(0.5, 2.0)], &on).0, &mesh));
+    }
+
+    #[test]
+    fn a_uniform_count_sets_how_finely_the_path_tracers_copy_is_split() {
+        let plane = primitives::plane(2.0, 1);
+        let triangles = |count| displaced(&plane, &[set(0.5, 2.0)], count).unwrap().triangle_count();
+        assert_eq!(triangles(Some(0)), plane.triangle_count(), "count 0 keeps the mesh's own triangles");
+        assert_eq!(triangles(Some(1)), plane.triangle_count() * 4);
+        assert_eq!(triangles(Some(2)), plane.triangle_count() * 16);
+        assert_eq!(triangles(None), plane.triangle_count() * 4096, "Automatic is the finest split for a coarse mesh");
     }
 }

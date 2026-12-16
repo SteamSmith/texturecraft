@@ -56,7 +56,6 @@ const INDEX_OF_REFRACTION_RANGE: std::ops::RangeInclusive<f32> = MIN_INDEX_OF_RE
 
 /// Values the reference's panel shows for controls TextureCraft lacks
 const SCATTER_ANISOTROPY_SHOWN: f32 = 0.1;
-const SUBDIVISION_COUNT_SHOWN: f32 = 1.0;
 
 /// Size of a tile in the shader choice, and the columns it has
 const SHADER_TILE_SIZE: egui::Vec2 = vec2(64.0, 64.0);
@@ -73,7 +72,7 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
     let mut ior_specular = display.ior_specular;
     section_page::show(ui, "shader_settings", &SECTIONS, |ui, index| match index {
         0 => shader_parameters(ui, &mut display, &mut ior_specular),
-        _ => displacement(ui, &mut display),
+        _ => displacement(ui, &mut display, app.session.mesh.triangle_count()),
     });
 
     if display != app.session.doc.project.display {
@@ -218,7 +217,7 @@ fn shader_model(ui: &mut Ui, display: &mut DisplaySettings) {
 }
 
 /// The displacement switch, parallax, the displacement source and the tessellation, with Restore defaults
-fn displacement(ui: &mut Ui, display: &mut DisplaySettings) {
+fn displacement(ui: &mut Ui, display: &mut DisplaySettings, triangles: usize) {
     ui.checkbox(&mut display.displacement, tr("Enable")).on_hover_text(tr(
         "Moves the surface by the height channel on a finer copy of the mesh, at the height to normal strength (viewport only: painting follows the base surface)",
     ));
@@ -234,21 +233,61 @@ fn displacement(ui: &mut Ui, display: &mut DisplaySettings) {
         unavailable::slider(ui, tr("Scale amount"), 0.0, -1.0..=1.0, 0);
     });
     section(ui, "shader_tessellation", tr("Tessellation"), true, |ui| {
-        unavailable::combo(ui, tr("Subdivision Mode"), tr("Uniform"));
-        unavailable::slider(ui, tr("Subdivision Count"), SUBDIVISION_COUNT_SHOWN, 1.0..=6.0, 0);
+        subdivision(ui, display, triangles);
     });
 
     // One row keeps the button to its height; a bare right-to-left layout fills the page
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let defaults = DisplaySettings::default();
-            let at_default = display.displacement == defaults.displacement && display.parallax == defaults.parallax;
+            let at_default =
+                display.displacement == defaults.displacement && display.parallax == defaults.parallax && display.subdivision == defaults.subdivision;
             if ui.add_enabled(!at_default, egui::Button::new(tr("Restore defaults"))).clicked() {
                 display.displacement = defaults.displacement;
                 display.parallax = defaults.parallax;
+                display.subdivision = defaults.subdivision;
             }
         });
     });
+}
+
+/// The tessellation rows: Automatic (the finest split within about half a million triangles) or
+/// Uniform with a count, cut back where the copy would pass the memory limit
+fn subdivision(ui: &mut Ui, display: &mut DisplaySettings, triangles: usize) {
+    let automatic = display.subdivision.is_none();
+    combo(ui, tr("Subdivision Mode"), if automatic { tr("Automatic") } else { tr("Uniform") }, |ui| {
+        if ui.selectable_label(automatic, tr("Automatic")).clicked() {
+            display.subdivision = None;
+        }
+        if ui.selectable_label(!automatic, tr("Uniform")).clicked() && automatic {
+            // Start where Automatic is, so choosing Uniform changes nothing yet
+            display.subdivision = Some(texturecraft_render::level_for_request(triangles, None).0);
+        }
+        ui.add_enabled(false, egui::Button::selectable(false, tr("Edge Length"))).on_disabled_hover_text(tr(NOT_AVAILABLE));
+    });
+
+    let Some(count) = display.subdivision else {
+        unavailable::slider(
+            ui,
+            tr("Subdivision Count"),
+            texturecraft_render::level_for_request(triangles, None).0 as f32,
+            0.0..=texturecraft_render::MAX_REQUESTED_LEVEL as f32,
+            0,
+        );
+        return;
+    };
+
+    let mut shown = count as f32;
+    if slider(ui, tr("Subdivision Count"), &mut shown, 0.0..=texturecraft_render::MAX_REQUESTED_LEVEL as f32, 0).changed() {
+        display.subdivision = Some(shown.round().max(0.0) as u32);
+    }
+
+    let (level, cut_back) = texturecraft_render::level_for_request(triangles, display.subdivision);
+    if cut_back {
+        let limit = tr("Limited to %1 triangles").replace("%1", &texturecraft_render::MAX_REQUESTED_TRIANGLES.to_string());
+        ui.label(RichText::new(format!("{limit}: count {level}")).weak())
+            .on_hover_text(tr("A finer split would use up the graphics card's memory, so the surface is drawn at the finest count within the limit"));
+    }
 }
 
 #[cfg(test)]

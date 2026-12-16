@@ -443,6 +443,9 @@ pub enum ToneMapping {
     AcesFilmic,
 }
 
+/// The most times displacement can split every triangle in four ([`DisplaySettings::subdivision`]).
+pub const MAX_SUBDIVISION: u32 = 6;
+
 /// Viewport display settings (saved with the project). Fields missing from
 /// older projects take their defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -483,6 +486,11 @@ pub struct DisplaySettings {
     /// Displacement: the viewport moves the surface by the height channel (a finer copy of the
     /// mesh, same depth as height-to-normal). Painting still follows the base surface.
     pub displacement: bool,
+    /// Displacement subdivision, Uniform: how many times every triangle is split in four (cut back
+    /// where the copy would pass a memory limit). None is Automatic, the finest split that stays
+    /// within about half a million triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdivision: Option<u32>,
     /// Subsurface scattering (where the Scattering weight channel is painted): linear color of
     /// the light that travels under the surface; each channel scales how far it travels.
     pub scatter_color: [f32; 3],
@@ -612,6 +620,7 @@ impl Default for DisplaySettings {
             spec_gloss: false,
             parallax: false,
             displacement: false,
+            subdivision: None,
             scatter_color: [1.0, 0.4, 0.25],
             scatter_radius: 0.1,
             ior: 1.5,

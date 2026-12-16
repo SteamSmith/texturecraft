@@ -66,6 +66,7 @@ pub mod readback;
 pub mod renderer;
 pub mod set_highlight;
 mod subdivide;
+pub use subdivide::{MAX_REQUESTED_LEVEL, MAX_REQUESTED_TRIANGLES, level_for_request};
 pub mod trace;
 
 pub use bake_overlay::BakeOverlay;

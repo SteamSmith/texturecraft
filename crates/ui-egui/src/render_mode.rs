@@ -354,7 +354,7 @@ fn trace_scene(app: &TextureCraftApp, cpu_materials: bool) -> TraceScene {
     let display = &session.doc.project.display;
     let revisions = composite_revisions(session, display.displacement);
     let strengths: Vec<f32> = session.doc.project.texture_sets.iter().map(|set| set.atlas_height_strength()).collect();
-    let key = format!("{}|{revisions:?}|{strengths:?}|{}", session.mesh_id, display.displacement);
+    let key = format!("{}|{revisions:?}|{strengths:?}|{}|{:?}", session.mesh_id, display.displacement, display.subdivision);
     let mut cached = app.render.geometry.lock().unwrap_or_else(PoisonError::into_inner);
     let geometry = cached.as_ref().filter(|(cached_key, ..)| *cached_key == key);
     let need_height = display.displacement && geometry.is_none();
